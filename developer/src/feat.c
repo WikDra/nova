@@ -1364,6 +1364,64 @@ void feat_tick(u32 now, int open)
     { static u32 key_t; if (nova_raw_keys()) key_t = now ? now : 1;      /* b24: card LUT tables built in the background */
       (void)key_t; if (!open) { u32 t0 = p_ticks(); cube_cache_step(); step_max(3, t0); } }   /* b26: never while a menu is open */
     { static u32 lt; if (nova_running() && now - lt >= 500) { lt = now; int l0 = i18n_lang(); i18n_tick(); if (i18n_lang() != l0) { extern void pages_lang_names(void); pages_lang_names(); } } }   /* phase 4: Auto follows the camera */
+    /* DIAG (temporary, read-only): one short line while 4K 24p is selected: "96:XX PX ID ETC" (14 chars).
+     * 96:XX = p_peek8(0x02070960); PX = 'P' + patch mask in hex: bit 0 = id switch 0x280a00/0x280aac == 0x200d,
+     * bit 1 = 0xf97ac == 0xe006, bit 2 = 0xfa0a0 == 0xbf00; ID = read-only emulation of firmware 0x280bb2
+     * (0x280b3a/0x280af6/0x2809b2/0x2815e0, fixed reads only); ETC = emulation of 0x280c24, the pointer read from
+     * 0x01d7c9ec+0x18 is dereferenced only if aligned and inside RAM (else "??"). p_peek only, no FW calls, no writes.
+     * Addresses below are v1.2 source addresses; mkv13 rewrites the .data ones (+0x8) and 0x00280a00 (+0xac). */
+    { static u32 dt; if (cfg.c24 && now - dt >= 500) { dt = now;
+        static const char hx[] = "0123456789ABCDEF"; char d[16]; int n = 0; u32 v, m = 0;
+        u32 base = 0x020709b8u, rb = 0x01d7cce4u;      /* v1.3: 0x020709b8, 0x01d7ccec */
+        u32 f = p_peek8(base + 0x120) != 0;
+        u32 b1 = f ? p_peek8(base + 0x148) : p_peek8(base + 0x146);
+        u32 b0 = f ? p_peek8(base + 0x147) : p_peek8(base + 0x145);
+        u32 dd = p_peek8(base + 0x101) == 1;
+        u32 g = p_peek8(base + 0x81) == 1;
+        if (p_peek32(rb) != 0) { b1 = p_peek8(rb + 0x24); b0 = p_peek8(rb + 0x20); f = 0; dd = 0; g = p_peek32(rb + 0x28); }
+        u32 mapped = (b0 == 1) ? 2 : (b0 == 0 || b0 == 3 || b0 == 5 || b0 == 7 || b0 == 9 || b0 == 11) ? 0
+                   : (b0 == 2 || b0 == 4 || b0 == 6 || b0 == 8 || b0 == 10) ? 1 : 0;
+        if (p_peek32(rb + 0x10) != 0) mapped = p_peek32(rb + 0x14);
+        u32 code = 6;
+        if (b1 == 1) code = (b0 >= 6 && b0 <= 11) ? (g ? 0x12 : 1) : (g ? 0x11 : 0);
+        else if (b1 == 3 || b1 == 4) {
+            if (b0 >= 6 && b0 <= 11) code = b1 == 3 ? (g ? 0x15 : 4) : (g ? 0x19 : 8);
+            else if (b0 == 0) code = b1 == 3 ? (g ? 0x16 : 5) : (g ? 0x1a : 9);
+            else if (b0 == 2 || b0 == 3) code = b1 == 3 ? (g ? 0x14 : 3) : (g ? 0x18 : 7);
+            else code = b1 == 3 ? (g ? 0x13 : 2) : (g ? 0x17 : 6);
+        } else if (b1 == 5) code = f ? 0xd : b0 ? 0xa : 0xb;
+        else if (b1 == 6) code = 0xc;
+        u32 id = code;
+        if (dd == 1) {
+            u32 sig = code == 9 || code == 0xb || code == 0xf || code == 0x1a || code == 0x1c;
+            u32 r6 = sig ? 2 : mapped == 1 ? 1 : mapped == 2 ? 3 : 0;
+            id = g ? (r6 == 2 ? 0x1c : 0x1b) : (r6 == 2 ? 0xf : 0xe);
+        }
+        if (p_peek32(rb + 4) == 1) id = p_peek32(0x0200edecu);
+        u32 etc = 0; int eok = 1;
+        if (p_peek32(0x01d7ca24u + 8) != 0) {
+            u32 r6 = id == 0xa || id == 0xb || id == 0xc;
+            if (p_peek32(0x01d7ca24u + 4) != 0) r6 = 0;
+            else {
+                u32 p = p_peek32(0x01d7c9ecu + 0x18);
+                if (p >= 0x01000000u && p < 0x07fffffcu && (p & 3) == 0) { if (p_peek32(p + 4) == 1) r6 = 0; }
+                else eok = 0;
+            }
+            if (id != 0xd) etc = r6 ? 2 : 1;
+        }
+        if (p_peek32(rb + 8) != 0) { etc = p_peek32(rb + 0xc); eok = 1; }
+        #define PUT2(x) (d[n++] = hx[((x) >> 4) & 15], d[n++] = hx[(x) & 15])
+        #define LAB(s) do { const char *q = (s); while (*q) d[n++] = *q++; } while (0)
+        if (p_peek16(0x00280a00u) == 0x200du) m |= 1;
+        if (p_peek16(0x000f97acu) == 0xe006u) m |= 2;
+        if (p_peek16(0x000fa0a0u) == 0xbf00u) m |= 4;
+        LAB("96:"); v = p_peek8(0x02070960u); PUT2(v); d[n++] = ' ';
+        d[n++] = 'P'; d[n++] = hx[m & 7]; d[n++] = ' ';
+        if (id <= 0xff) PUT2(id); else { d[n++] = '?'; d[n++] = '?'; } d[n++] = ' ';
+        if (eok && etc <= 0xff) PUT2(etc); else { d[n++] = '?'; d[n++] = '?'; }
+        #undef LAB
+        #undef PUT2
+        d[n] = 0; feat_note(d, 1200); } }
     static u32 slow; if (now - slow >= 150) { slow = now; c24_poll();
         if (!c24_state_get() && cfg.c24) {             /* [video-fix] say why it was undone */
             int why = c24_reason_get(); cfg.c24 = 0;
